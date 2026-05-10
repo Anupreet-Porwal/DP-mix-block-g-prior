@@ -1,4 +1,23 @@
-# Load necessary libraries
+#' ============================================================================
+#' Dirichlet Process Mixtures of Block g-Priors for Variable Selection
+#' ============================================================================
+#'
+#' This file implements the main MCMC algorithm for Bayesian variable selection
+#' using DP mixtures of block g-priors, as described in:
+#'
+#'   Porwal, A. and Rodriguez, A. (2024). "Dirichlet process mixtures of block
+#'   g priors for model selection and prediction in linear models."
+#'   arXiv:2411.00471
+#'
+#' Main function: Blockg.lm()
+#'
+#' @author Anupreet Porwal
+#' ============================================================================
+
+# ==============================================================================
+# LOAD DEPENDENCIES
+# ==============================================================================
+
 library(invgamma)       # For inverse gamma distribution functions
 library(WoodburyMatrix) # For efficient matrix operations on Woodbury matrices
 library(mvtnorm)        # For multivariate normal distributions
@@ -6,19 +25,25 @@ library(truncnorm)      # For truncated normal distribution functions
 library(extraDistr)     # For additional distribution functions
 library(dirichletprocess) # For Dirichlet process mixture modeling
 
-# Function to resample elements of a vector
-# Parameters:
-#   x: the vector to be resampled
-#   ...: additional arguments passed to sample.int
-# Returns:
-#   A resampled version of vector x
+# ==============================================================================
+# UTILITY FUNCTIONS
+# ==============================================================================
+
+#' Resample Elements of a Vector
+#'
+#' Wrapper for sample.int that handles single-element vectors correctly.
+#'
+#' @param x Vector to be resampled
+#' @param ... Additional arguments passed to sample.int
+#' @return A resampled version of vector x
 resample <- function(x, ...) x[sample.int(length(x), ...)]
 
-# Function to transform a vector 'a' into a lexicographic order starting from 1
-# Parameters:
-#   a: numeric vector to be reordered
-# Returns:
-#   Vector 'a' with unique elements re-indexed from 1 in lexicographic order
+#' Transform Vector to Lexicographic Order Starting from 1
+#'
+#' Reindexes group labels to be consecutive integers starting from 1.
+#'
+#' @param a Numeric vector of group labels
+#' @return Vector with unique elements re-indexed from 1 in lexicographic order
 get_lexi_order2 <- function(a) {
   # Return 'a' if empty
   if (length(a) == 0) { return(a) }
@@ -38,20 +63,21 @@ get_lexi_order2 <- function(a) {
 }
 
 
-# Function to calculate the log-likelihood of cluster proportions
-# Parameters:
-#   k: cluster index
-#   b: coefficient vector
-#   xtx: cross-product matrix of predictors
-#   g: vector of gamma parameters for shrinkage
-#   gam: binary vector indicating variable inclusion (1) or exclusion (0)
-#   sigma2: variance parameter
-#   g_K: vector of cluster-specific shrinkage parameters
-#   r: current variable index for likelihood calculation
-#   prior.corr: logical, whether to consider prior correlation
-#   tau2: additional variance scaling parameter
-# Returns:
-#   Calculated log-likelihood of the cluster proportion
+#' Compute Log-Likelihood for Cluster Assignment
+#'
+#' Calculates the log-likelihood contribution for assigning a variable to a cluster.
+#'
+#' @param k Cluster index
+#' @param b Coefficient vector
+#' @param xtx Cross-product matrix of predictors (X'X)
+#' @param g Vector of gamma parameters for shrinkage
+#' @param gam Binary vector indicating variable inclusion (1) or exclusion (0)
+#' @param sigma2 Error variance parameter
+#' @param g_K Vector of cluster-specific shrinkage parameters
+#' @param r Current variable index for likelihood calculation
+#' @param prior.corr Logical, whether to use correlated prior structure
+#' @param tau2 Global variance scaling parameter
+#' @return Log-likelihood contribution for the cluster assignment
 cluster_prop_llikelihood <- function(k, b, xtx, g, gam, sigma2, g_K, r, prior.corr, tau2) {
   var_in_mod <- which(gam == 1)          # Indices of variables included in the model
   ind.var <- var_in_mod[r]               # Select the r-th included variable
@@ -76,19 +102,20 @@ cluster_prop_llikelihood <- function(k, b, xtx, g, gam, sigma2, g_K, r, prior.co
 }
 
 
-# Simplified version of the cluster proportion log-likelihood calculation
-# Parameters:
-#   k: cluster index
-#   b: coefficient vector
-#   xtx: cross-product matrix of predictors
-#   sigma2: variance parameter
-#   g_K: vector of cluster-specific shrinkage parameters
-#   grp_idx.gam: grouping index for gamma parameters
-#   r: current variable index for likelihood calculation
-#   prior.corr: logical, whether to consider prior correlation
-#   tau2: additional variance scaling parameter
-# Returns:
-#   Calculated simplified log-likelihood of the cluster proportion
+#' Simplified Cluster Log-Likelihood (for Polya-urn Sampling)
+#'
+#' Simplified version of cluster likelihood calculation used in Polya-urn scheme.
+#'
+#' @param k Cluster index
+#' @param b Coefficient vector
+#' @param xtx Cross-product matrix of predictors (X'X)
+#' @param sigma2 Error variance parameter
+#' @param g_K Vector of cluster-specific shrinkage parameters
+#' @param grp_idx.gam Group indices for variables in model
+#' @param r Current variable index for likelihood calculation
+#' @param prior.corr Logical, whether to use correlated prior structure
+#' @param tau2 Global variance scaling parameter
+#' @return Simplified log-likelihood for the cluster assignment
 cluster_prop_llikelihood_simplified <- function(k, b, xtx, sigma2, g_K, grp_idx.gam, r, prior.corr, tau2) {
   grp_idx.gam[r] <- k                    # Assign cluster index to current variable
   ggam <- g_K[grp_idx.gam]               # Shrinkage parameters for group index
@@ -111,34 +138,40 @@ cluster_prop_llikelihood_simplified <- function(k, b, xtx, sigma2, g_K, grp_idx.
   return(prop_llik)
 }
 
-# Function to compute posterior probability of cluster proportion
-# Parameters:
-#   k: cluster index
-#   b: coefficient vector
-#   xtx: cross-product matrix of predictors
-#   sigma2: variance parameter
-#   g_K: vector of cluster-specific shrinkage parameters
-#   grp_idx.gam: grouping index for gamma parameters
-#   r: current variable index for likelihood calculation
-#   prior.corr: logical, whether to consider prior correlation
-#   tau2: additional variance scaling parameter
-# Returns:
-#   Log-posterior probability of cluster proportion
+#' Compute Cluster Posterior Probability
+#'
+#' Computes log-posterior probability for cluster assignment in Polya-urn scheme.
+#'
+#' @param k Cluster index
+#' @param b Coefficient vector
+#' @param xtx Cross-product matrix of predictors (X'X)
+#' @param sigma2 Error variance parameter
+#' @param g_K Vector of cluster-specific shrinkage parameters
+#' @param grp_idx.gam Group indices for variables in model
+#' @param r Current variable index
+#' @param prior.corr Logical, whether to use correlated prior structure
+#' @param tau2 Global variance scaling parameter
+#' @return Log-posterior probability of cluster assignment
 cluster_prop_post <- function(k, b, xtx, sigma2, g_K, grp_idx.gam, r, prior.corr, tau2) {
   # Calculate posterior as sum of cluster count log and simplified log-likelihood
   return(log(sum(grp_idx.gam == k)) + cluster_prop_llikelihood_simplified(k, b, xtx, sigma2, g_K, grp_idx.gam, r, prior.corr, tau2))
 }
 
 
+# ==============================================================================
+# DIRICHLET PROCESS SAMPLING FUNCTIONS
+# ==============================================================================
+
 # Taken from: https://github.com/IvanUkhov/blog/blob/main/_scripts/2021-01-25-dirichlet-process/common.R
 # blog post: https://blog.ivanukhov.com/2021/01/25/dirichlet-process.html
 
-# Function to count the number of subjects in each group
-# Parameters:
-#   m: total number of groups
-#   k: vector of group labels for each subject
-# Returns:
-#   Vector 'n' with the count of subjects in each group
+#' Count Subjects in Each Group
+#'
+#' Counts the number of subjects assigned to each group.
+#'
+#' @param m Total number of groups
+#' @param k Vector of group labels for each subject
+#' @return Vector with the count of subjects in each group
 count_subjects <- function(m, k) {
   n <- rep(0, m)                            # Initialize count vector with zeroes
   if (length(k) == 0) {                     # If 'k' is empty, return 'n' as is
@@ -150,13 +183,15 @@ count_subjects <- function(m, k) {
 }
 
 
-# Function to sample stick-breaking weights for a Dirichlet process
-# Parameters:
-#   l: number of breaks
-#   alpha, beta: parameters of the Beta distribution
-#   log: logical, if TRUE returns log of stick-breaking weights
-# Returns:
-#   List containing 'p' (stick-breaking weights) and 'q' (Beta samples)
+#' Sample Stick-Breaking Weights for Dirichlet Process
+#'
+#' Implements the stick-breaking construction for DP mixture weights.
+#'
+#' @param l Number of breaks (mixture components)
+#' @param alpha First Beta parameter (typically n_k + 1)
+#' @param beta Second Beta parameter (typically concentration + sum of later counts)
+#' @param log Logical, if TRUE returns log of stick-breaking weights
+#' @return List with p (stick-breaking weights) and q (Beta samples)
 stick_break <- function(l, alpha, beta, log = TRUE) {
   q <- rbeta(l, shape1 = alpha, shape2 = beta)     # Sample from Beta distribution
   q <- c(head(q, -1), 1)                           # Ensure last component is 1
@@ -172,23 +207,28 @@ stick_break <- function(l, alpha, beta, log = TRUE) {
 }
 
 
-# Function to sample values from the prior distribution of lambda
-# Parameters:
-#   l: number of lambda values to sample
-#   alpha0, beta0: shape and rate parameters for the Gamma distribution
-# Returns:
-#   Vector of lambda samples from the Gamma prior
+#' Sample DP Concentration from Prior
+#'
+#' Samples concentration parameter from Gamma prior distribution.
+#'
+#' @param l Number of samples
+#' @param alpha0 Shape parameter for Gamma prior (default 1)
+#' @param beta0 Rate parameter for Gamma prior (default 1)
+#' @return Vector of concentration parameter samples
 sample_Plambda_prior <- function(l, alpha0 = 1, beta0 = 1) {
   rgamma(l, alpha0, beta0)  # Sample from Gamma(alpha0, beta0) distribution
 }
 
-# Function to sample values from the posterior distribution of lambda
-# Parameters:
-#   l: number of lambda values to sample
-#   q: vector of stick-breaking proportions
-#   alpha0, beta0: shape and rate parameters for the Gamma distribution
-# Returns:
-#   Vector of lambda samples from the Gamma posterior
+#' Sample DP Concentration from Posterior
+#'
+#' Samples concentration parameter from Gamma posterior distribution,
+#' updated based on stick-breaking proportions.
+#'
+#' @param l Number of samples
+#' @param q Vector of stick-breaking proportions
+#' @param alpha0 Prior shape parameter (default 1)
+#' @param beta0 Prior rate parameter (default 1)
+#' @return Vector of posterior concentration samples
 sample_Plambda_posterior <- function(l, q, alpha0 = 1, beta0 = 1) {
   sample_Plambda_prior(
     l = l,
@@ -199,17 +239,23 @@ sample_Plambda_posterior <- function(l, q, alpha0 = 1, beta0 = 1) {
 
 
 
+# ==============================================================================
+# MULTIVARIATE NORMAL SAMPLING
+# ==============================================================================
+
 # Taken from here :  https://github.com/willtownes/mit6882/blob/master/will/speed_tests.Rmd
 # Some discussion here:  http://www.statsathome.com/2018/10/19/sampling-from-multivariate-normal-precision-and-covariance-parameterizations/
 
-# Function to generate random samples based on custom transformation of a multivariate normal distribution
-# Parameters:
-#   n: number of samples
-#   theta: mean vector
-#   Lambda: covariance matrix
-#   D: dimension of theta (defaults to length of theta)
-# Returns:
-#   Transformed matrix of samples
+#' Fast MVN Sampling via Cholesky Decomposition
+#'
+#' Samples from N(Lambda^{-1} * theta, Lambda^{-1}) using efficient
+#' Cholesky-based backsolve operations.
+#'
+#' @param n Number of samples
+#' @param theta Precision-weighted mean vector (Lambda * mu)
+#' @param Lambda Precision matrix
+#' @param D Dimension (defaults to length of theta)
+#' @return Matrix of samples (D x n)
 custom4 <- function(n, theta, Lambda, D = length(theta)) {
   Q <- chol(Lambda)                      # Cholesky decomposition of Lambda
   Z <- matrix(rnorm(n * D), nrow = D, ncol = n)  # Generate standard normal random matrix
@@ -217,7 +263,17 @@ custom4 <- function(n, theta, Lambda, D = length(theta)) {
   backsolve(Q, Z + drop(backsolve(Q, theta, transpose = TRUE)))
 }
 
-# Sample from a hyper-g prior 
+# ==============================================================================
+# G-PRIOR SAMPLING FUNCTIONS
+# ==============================================================================
+
+#' Sample from Hyper-g Prior
+#'
+#' Samples g from the hyper-g prior of Liang et al. (2008).
+#'
+#' @param n Number of samples
+#' @param a Hyperparameter (typically 3 or 4)
+#' @return Vector of g samples
 rhyperg <- function(n,a){
   h <- rbeta(n,1,a/2-1)
   
@@ -227,20 +283,31 @@ rhyperg <- function(n,a){
   return(h/(1-h))
 }
 
-# Sample from a hyper-g-n prior 
+#' Sample from Hyper-g/n Prior
+#'
+#' Samples g from the hyper-g/n prior of Liang et al. (2008),
+#' which scales with sample size n.
+#'
+#' @param x Number of samples
+#' @param a Hyperparameter (typically 3 or 4)
+#' @param n Sample size for scaling
+#' @return Vector of g samples
 rhypergn <- function(x,a,n){
   h <- rbeta(x,1,a/2-1)
   return(n*h/(1-h))
 }
 
 
-# Function to sample from a truncated Gamma distribution
-# Parameters:
-#   n: number of samples
-#   shape, rate: parameters for the Gamma distribution
-#   truncation: truncation point
-# Returns:
-#   Vector of samples truncated at the specified point
+#' Sample from Truncated Gamma Distribution
+#'
+#' Samples from a Gamma distribution truncated above at a specified point,
+#' using inverse CDF method.
+#'
+#' @param n Number of samples
+#' @param shape Shape parameter for Gamma distribution
+#' @param rate Rate parameter for Gamma distribution
+#' @param truncation Upper truncation point
+#' @return Vector of truncated Gamma samples
 rtgamma <- function(n, shape, rate, truncation) {
   # Step 1: Find probability corresponding to truncation point
   p_trunc <- pgamma(truncation, shape = shape, rate = rate)
@@ -260,12 +327,14 @@ rtgamma <- function(n, shape, rate, truncation) {
   return(t)
 }
 
-# Function to propose a new gamma vector by modifying its entries
-# Parameters:
-#   gam: binary vector representing the current gamma state
-#   d: maximum number of entries to change (default is 4)
-# Returns:
-#   Modified gamma vector
+#' Propose New Model by Modifying Gamma
+#'
+#' Proposes a new model by randomly adding, removing, or swapping variables.
+#' Uses a mixture of two strategies: flipping entries or swapping active/inactive.
+#'
+#' @param gam Binary vector representing current model indicator
+#' @param d Maximum number of entries to change (default 4)
+#' @return Modified gamma vector (proposed model)
 proposal.gamma <- function(gam, d = 4) {
   p <- length(gam)                            # Length of the gamma vector
   prob1 <- c(1, 0, 0, 0)                      # Probability for number of entries to modify; Currently set to add/remove only one variable at a time 
@@ -312,18 +381,20 @@ proposal.gamma <- function(gam, d = 4) {
 
 
 
-# Function to compute the log marginal likelihood for a Bayesian linear model
-# Parameters:
-#   x: predictor matrix
-#   y: response vector
-#   g_K: vector of group-level scale parameters
-#   grp_idx: vector of group indices for predictors
-#   gam: binary vector indicating active predictors
-#   hyper.prior: prior type, e.g., "beta-prime-MG"
-#   prior.corr: logical, if TRUE uses correlation-based prior
-#   tau2: prior scale parameter
-# Returns:
-#   A list with the log marginal likelihood and intermediate matrices
+#' Compute Log Marginal Likelihood
+#'
+#' Calculates the integrated likelihood for a given model using efficient
+#' Woodbury matrix identity computations.
+#'
+#' @param x Design matrix (n x p)
+#' @param y Response vector (n x 1)
+#' @param g_K Vector of cluster-specific g values
+#' @param grp_idx Vector of group indices for all predictors
+#' @param gam Binary vector indicating active predictors
+#' @param hyper.prior Prior type: "beta-prime-MG", "hyper-g-n", etc.
+#' @param prior.corr Logical, if TRUE uses correlation-based prior structure
+#' @param tau2 Global variance scaling parameter
+#' @return List with logmg (log marginal), xtx, xty, ggam, g_K, grp_idx, sig2rate
 log_marginal <- function(x, y, g_K, grp_idx, gam, hyper.prior, prior.corr, tau2) {
   
   n <- length(y)             # Number of observations
@@ -388,8 +459,21 @@ log_marginal <- function(x, y, g_K, grp_idx, gam, hyper.prior, prior.corr, tau2)
 }
 
 
+# ==============================================================================
+# EXTENDED GAMMA SAMPLERS (Liu et al. 2013)
+# ==============================================================================
+
 #### Algorithm 1 of Liu et al 2013 ####
 
+#' Gamma Rejection Sampler (Algorithm 1)
+#'
+#' Samples from extended gamma distribution using rejection sampling.
+#' Implements Algorithm 1 from Liu et al. (2013).
+#'
+#' @param alpha Shape parameter
+#' @param gam_param Gamma parameter controlling distribution shape
+#' @param truncation Optional upper truncation point
+#' @return Sample from extended gamma distribution
 gamma_rejection_sampler <- function(alpha, gam_param, truncation = NULL) {
   
   # Calculate constant C based on gam_param
@@ -517,6 +601,16 @@ gamma_rejection_sampler <- function(alpha, gam_param, truncation = NULL) {
 
 
 #### Algorithm 2 of Liu et al 2013 ####
+
+#' Normal Rejection Sampler (Algorithm 2)
+#'
+#' Samples from extended gamma distribution using normal-based rejection sampling.
+#' Implements Algorithm 2 from Liu et al. (2013). Requires alpha >= 0.5.
+#'
+#' @param alpha Shape parameter (must be >= 0.5)
+#' @param gam_param Gamma parameter controlling distribution shape
+#' @param truncation Optional upper truncation point
+#' @return Sample from extended gamma distribution
 normal_rejection_sampler <- function(alpha, gam_param, truncation = NULL) {
   c <- 0  # Counter for iterations
   
@@ -581,6 +675,16 @@ normal_rejection_sampler <- function(alpha, gam_param, truncation = NULL) {
 
 
 # Algorithm 3 of Liu et al 2013 ####
+
+#' Gamma RS on Square Root Scale (Algorithm 3)
+#'
+#' Samples from extended gamma distribution using gamma sampling on sqrt scale.
+#' Implements Algorithm 3 from Liu et al. (2013). Requires alpha > 0.
+#'
+#' @param alpha Shape parameter (must be > 0)
+#' @param gam_param Gamma parameter controlling distribution shape
+#' @param truncation Optional upper truncation point
+#' @return Sample from extended gamma distribution
 gamma_rs_sqrt_scale <- function(alpha, gam_param, truncation = NULL) {
   # Check if alpha is less than or equal to zero
   if (alpha < 0) {
@@ -639,6 +743,16 @@ gamma_rs_sqrt_scale <- function(alpha, gam_param, truncation = NULL) {
 }
 
 #### Optimal Rejection sampler for extended gamma distribution (Liu el al 2013) ####
+
+#' Optimal Extended Gamma Sampler
+#'
+#' Selects the best algorithm (1, 2, or 3) based on parameter values,
+#' as recommended in Liu et al. (2013).
+#'
+#' @param alpha Shape parameter
+#' @param gam_param Gamma parameter controlling distribution shape
+#' @param truncation Optional upper truncation point
+#' @return Sample from extended gamma distribution
 ext_gamma_sampler <- function(alpha, gam_param, truncation = NULL) {
   # Check if gam_param is not zero
   if (gam_param != 0) {
@@ -669,8 +783,21 @@ ext_gamma_sampler <- function(alpha, gam_param, truncation = NULL) {
   return(z)  # Return the sampled value
 }
 
+# ==============================================================================
+# JEFFREYS PRIOR FOR DP CONCENTRATION
+# ==============================================================================
+
 #### MH sampler for concentration parameter ####
-# Function to compute a vectorized sum related to the given parameter alpha
+
+#' Compute Sum for Jeffreys Prior
+#'
+#' Computes a vectorized sum needed for Jeffreys prior calculation.
+#' Uses log-sum-exp trick for numerical stability.
+#'
+#' @param alpha DP concentration parameter
+#' @param n0 Number of observations
+#' @param log Logical, if TRUE returns log of sum (default TRUE)
+#' @return Sum value (or log of sum)
 sum_func_vectorized <- function(alpha, n0, log = TRUE) {
   x <- 1:(n0 - 1)  # Create a vector from 1 to n0-1
   a <- x / (alpha + x)^2  # Calculate the function values
@@ -686,13 +813,28 @@ sum_func_vectorized <- function(alpha, n0, log = TRUE) {
   }
 }
 
-# Function to compute the log density of the Jeffrey's prior for alpha
+#' Jeffreys Prior Log Density for DP Concentration
+#'
+#' Computes the log density of Jeffreys prior for the DP concentration parameter.
+#'
+#' @param a_BNP DP concentration parameter
+#' @param pgam Number of variables in model
+#' @return Log density value
 jeffreys_prior_alpha_log_density <- function(a_BNP, pgam) {
   # Return the log density calculation based on the vectorized sum function
   return(0.5 * (sum_func_vectorized(a_BNP, pgam) - log(a_BNP)))
 }
 
-# Function to sample new values for alpha based on the Jeffrey's prior
+#' MH Sampler for DP Concentration Under Jeffreys Prior
+#'
+#' Metropolis-Hastings sampler for the DP concentration parameter
+#' using a Jeffreys prior and log-normal proposal.
+#'
+#' @param a_BNP Current concentration value
+#' @param tau2_BNP Proposal variance (on log scale)
+#' @param pgam Number of variables in model
+#' @param k Number of clusters
+#' @return New concentration value (accepted or current)
 jeffreys_prior_alpha_sampler <- function(a_BNP, tau2_BNP, pgam, k) {
   a_bnp_current <- a_BNP  # Store the current value of a_BNP
   log_a_bnp_current <- log(a_BNP)  # Log of the current value
@@ -725,7 +867,57 @@ jeffreys_prior_alpha_sampler <- function(a_BNP, tau2_BNP, pgam, k) {
 }
 
 
-#### main function ####
+# ==============================================================================
+# MAIN FUNCTION: Blockg.lm
+# ==============================================================================
+
+#' Bayesian Variable Selection with DP Mixture of Block g-Priors
+#'
+#' Implements MCMC sampling for the DP-mix-block-g prior model. This allows
+#' different shrinkage parameters for different coefficients, with grouping
+#' learned adaptively via a Dirichlet process.
+#'
+#' @param x Design matrix (n x p)
+#' @param y Response vector (n x 1)
+#' @param grp_idx Pre-specified group indices (if adaptive = FALSE)
+#' @param adaptive Use DP clustering (TRUE) or fixed groups (FALSE)
+#' @param K Maximum number of mixture components
+#' @param burn Burn-in iterations
+#' @param nmc MCMC iterations after burn-in
+#' @param a_BNP DP concentration parameter (0 = fully Bayesian)
+#' @param a_BNP_prior Prior on concentration: "Gamma" or "Jeffreys"
+#' @param a_a_BNP Shape parameter for Gamma prior on concentration
+#' @param b_a_BNP Rate parameter for Gamma prior on concentration
+#' @param tau2_BNP Proposal variance for Jeffreys prior MH sampler
+#' @param thinning Thinning interval
+#' @param model.prior Model space prior: "beta-binomial" or "uniform"
+#' @param model.init Initial model (binary vector)
+#' @param hyper.prior Prior on g: "hyper-g-n", "hyper-g", "beta-prime", "Inv-gamma"
+#' @param tau2.fixed Fix tau^2 = 1/n (TRUE) or sample (FALSE)
+#' @param sigma2.fixed Fix sigma^2 (TRUE) or sample (FALSE)
+#' @param sigma2 Fixed value for sigma^2 (if sigma2.fixed = TRUE)
+#' @param tau2 Fixed value for tau^2 (if tau2.fixed = TRUE)
+#' @param tau.sampler Method for tau^2 sampling: "slice" or "gibbs"
+#' @param hyper.param Additional hyperparameters
+#' @param DP.inference DP inference method: "SB", "Dir", or "Polya-urn"
+#' @param prior.corr Use correlated prior structure (TRUE) or independence (FALSE)
+#' @param m Number of auxiliary values for Polya-urn sampling
+#' @param model Fixed model (if provided, skip model selection)
+#'
+#' @return List containing:
+#'   \item{BetaSamples}{Posterior samples of regression coefficients}
+#'   \item{GammaSamples}{Posterior samples of model indicators}
+#'   \item{gidxSamples}{Posterior samples of group assignments}
+#'   \item{aBNPSamples}{Posterior samples of DP concentration}
+#'   \item{sigma2Samples}{Posterior samples of error variance}
+#'   \item{tau2Samples}{Posterior samples of global variance scaling}
+#'   \item{gsamples}{Posterior samples of cluster-specific g values}
+#'   \item{logBF21}{Log Bayes factors for model comparisons}
+#'   \item{gequal}{Indicator for g equality across clusters}
+#'   \item{modelfreq}{Frequency of visited models}
+#'   \item{timemat}{Timing information for each MCMC step}
+#'
+#' @export
 Blockg.lm <- function(x,y,
                       grp_idx=NULL,
                       adaptive=TRUE,
